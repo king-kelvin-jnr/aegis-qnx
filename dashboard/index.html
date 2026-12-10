@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AEGIS-QNX Real-Time Simplex Safety Shield HUD</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --panel: #121821;
+      --border: #1f2a38;
+      --text: #e2e8f0;
+      --muted: #8b9bb4;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --cyan: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    body { background: var(--bg); color: var(--text); padding: 18px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 14px; flex-wrap: wrap; gap: 10px; }
+    h1 { font-size: 1.2rem; letter-spacing: 0.05em; color: var(--cyan); }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
+    .btn { background: #182230; color: var(--text); border: 1px solid #2c3b4e; padding: 8px 14px; border-radius: 5px; cursor: pointer; font-weight: bold; font-size: 0.82rem; transition: 0.15s; }
+    .btn:hover { border-color: var(--cyan); background: #1f2c3d; }
+    .btn.active { border-color: var(--cyan); background: rgba(56,189,248,0.18); color: var(--cyan); }
+    .btn.warn:hover { border-color: var(--amber); color: var(--amber); }
+    .btn.danger:hover { border-color: var(--red); color: var(--red); }
+    .badge { padding: 7px 14px; border-radius: 4px; font-weight: bold; font-size: 0.92rem; }
+    .AI_ACTIVE { background: rgba(16,185,129,0.18); color: var(--green); border: 1px solid var(--green); }
+    .SAFETY_CLAMPED { background: rgba(245,158,11,0.18); color: var(--amber); border: 1px solid var(--amber); }
+    .FALLBACK_LOCKED { background: rgba(239,68,68,0.2); color: var(--red); border: 1px solid var(--red); }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px; }
+    .card .label { color: var(--muted); font-size: 0.75rem; margin-bottom: 5px; }
+    .card .val { font-size: 1.3rem; font-weight: bold; }
+    .main-stage { display: grid; grid-template-columns: 320px 1fr; gap: 14px; }
+    .plant-box { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; }
+    .charts { display: grid; grid-template-rows: 1fr 1fr; gap: 12px; }
+    canvas { width: 100%; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+    .footer { margin-top: 12px; color: var(--muted); font-size: 0.85rem; display: flex; justify-content: space-between; background: var(--panel); padding: 10px 14px; border-radius: 6px; border: 1px solid var(--border); }
+    @media (max-width: 900px) { .grid { grid-template-columns: repeat(2, 1fr); } .main-stage { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AEGIS-QNX // SIMPLEX REAL-TIME SAFETY SHIELD</h1>
+      <div style="color: var(--muted); font-size: 0.8rem; margin-top: 3px;">QNX SDP 8.0 Resource Manager (/dev/aegis_actuator) • 1,000 Hz Hardware Safety Envelope</div>
+    </div>
+    <div id="stateBadge" class="badge FALLBACK_LOCKED">CONNECTING...</div>
+  </header>
+
+  <div class="controls">
+    <span style="color: var(--muted); font-size: 0.8rem; margin-right: 4px;">DEMO SCENARIOS:</span>
+    <button class="btn" id="btn-NORMAL" onclick="triggerMode('NORMAL')">1. NORMAL (AI ACTIVE)</button>
+    <button class="btn warn" id="btn-DRIFT" onclick="triggerMode('DRIFT')">2. INJECT SENSOR DRIFT</button>
+    <button class="btn warn" id="btn-HALLUCINATION" onclick="triggerMode('HALLUCINATION')">3. AI HALLUCINATION (+28.5 Nm)</button>
+    <button class="btn danger" id="btn-STRESS_AND_KILL" onclick="triggerMode('STRESS_AND_KILL')">4. KILL AI + CPU STORM</button>
+    <button class="btn" style="margin-left: auto;" onclick="triggerMode('RESET')">RESET COUNTERS</button>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="label">WORST-CASE LOOP JITTER (MAX)</div><div class="val" id="jitterMax">0.00 µs</div></div>
+    <div class="card"><div class="label">P99 / MEAN LOOP JITTER</div><div class="val" id="jitterP99">0.00 / 0.00 µs</div></div>
+    <div class="card"><div class="label">BALANCING ARM ANGLE / TORQUE</div><div class="val" id="plantState">0.00° / 0.00 Nm</div></div>
+    <div class="card"><div class="label">SAFETY OVERRIDES / DEADLINE MISSES</div><div class="val" id="counters">0 / 0</div></div>
+  </div>
+
+  <div class="main-stage">
+    <div class="plant-box">
+      <div style="color: var(--muted); font-size: 0.78rem; text-align: center;">LIVE PHYSICAL ACTUATOR & SAFETY ENVELOPE</div>
+      <canvas id="plantCanvas" width="290" height="270" style="border: none;"></canvas>
+      <div style="font-size: 0.75rem; color: var(--muted); text-align: center;">
+        <span style="color: var(--green);">■</span> Safe Zone (±24°) &nbsp;
+        <span style="color: var(--red);">■</span> Hard Stop (±37°)
+      </div>
+    </div>
+
+    <div class="charts">
+      <div>
+        <div style="color: var(--muted); font-size: 0.78rem; margin-bottom: 4px;">MOTOR TORQUE ARBITRATION: AI REQUESTED (AMBER) vs SAFE EXECUTED (CYAN) [Nm]</div>
+        <canvas id="torqueCanvas" width="600" height="135"></canvas>
+      </div>
+      <div>
+        <div style="color: var(--muted); font-size: 0.78rem; margin-bottom: 4px;">REAL-TIME LOOP TIMING STABILITY (TARGET: &lt; 1,000 µs HARD DEADLINE)</div>
+        <canvas id="jitterCanvas" width="600" height="135"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span id="reasonText">Safety Shield Status: --</span>
+    <span id="modeText">Active Scenario: --</span>
+  </div>
+
+  <script>
+    const maxPts = 120;
+    const aiHist = [], execHist = [], jitHist = [];
+
+    async function triggerMode(mode) {
+      try {
+        await fetch('/trigger?mode=' + encodeURIComponent(mode));
+      } catch (e) {}
+    }
+
+    function drawPendulum(angleRad, stateName, aiTorque, execTorque) {
+      const c = document.getElementById('plantCanvas');
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, c.width, c.height);
+
+      const cx = c.width / 2;
+      const cy = c.height - 42;
+      const rodLen = 175;
+
+      // Draw hard stop sector (+/- 37.2 deg = 0.65 rad)
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.10)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, rodLen, -Math.PI/2 - 0.65, -Math.PI/2 + 0.65);
+      ctx.closePath();
+      ctx.fill();
+
+      // Draw safe stability envelope (+/- 24 deg = 0.42 rad)
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, rodLen, -Math.PI/2 - 0.42, -Math.PI/2 + 0.42);
+      ctx.closePath();
+      ctx.fill();
+
+      // Draw boundary lines
+      [-0.65, -0.42, 0.42, 0.65].forEach((bound, idx) => {
+        ctx.strokeStyle = (idx === 0 || idx === 3) ? 'rgba(239,68,68,0.6)' : 'rgba(16,185,129,0.5)';
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.sin(bound) * rodLen, cy - Math.cos(bound) * rodLen);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+
+      // Base pedestal
+      ctx.fillStyle = '#1f2a38';
+      ctx.fillRect(cx - 48, cy, 96, 16);
+
+      // Pendulum arm
+      const tipX = cx + Math.sin(angleRad) * (rodLen - 16);
+      const tipY = cy - Math.cos(angleRad) * (rodLen - 16);
+
+      let color = '#10b981';
+      if (stateName === 'SAFETY_CLAMPED') color = '#f59e0b';
+      if (stateName === 'FALLBACK_LOCKED') color = '#ef4444';
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+
+      // Mass bob
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, 13, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Pivot
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawTrace(canvasId, seriesList, minY, maxY) {
+      const c = document.getElementById(canvasId);
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, c.width, c.height);
+
+      ctx.strokeStyle = '#1f2a38';
+      ctx.lineWidth = 1;
+      const zeroY = c.height - ((0 - minY) / (maxY - minY)) * c.height;
+      ctx.beginPath(); ctx.moveTo(0, zeroY); ctx.lineTo(c.width, zeroY); ctx.stroke();
+
+      seriesList.forEach(({ data, color }) => {
+        if (data.length < 2) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        data.forEach((v, i) => {
+          const x = (i / (maxPts - 1)) * c.width;
+          const clamped = Math.max(minY, Math.min(maxY, v));
+          const y = c.height - ((clamped - minY) / (maxY - minY)) * c.height;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      });
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch('/telemetry');
+        const d = await res.json();
+        const badge = document.getElementById('stateBadge');
+        badge.textContent = d.arbiter_state;
+        badge.className = 'badge ' + d.arbiter_state;
+
+        document.querySelectorAll('.controls .btn').forEach(b => b.classList.remove('active'));
+        const activeBtn = document.getElementById('btn-' + d.demo_mode);
+        if (activeBtn) activeBtn.classList.add('active');
+
+        document.getElementById('jitterMax').textContent = d.jitter_max_us.toFixed(2) + ' µs';
+        document.getElementById('jitterP99').textContent = `${d.jitter_p99_us.toFixed(2)} / ${d.jitter_mean_us.toFixed(2)} µs`;
+        document.getElementById('plantState').textContent = `${d.angle_deg.toFixed(2)}° / ${d.executed_torque.toFixed(2)} Nm`;
+        document.getElementById('counters').textContent = `${d.override_count} / ${d.deadline_miss_count}`;
+        document.getElementById('reasonText').textContent = 'Safety Shield Status: ' + d.reason;
+        document.getElementById('modeText').textContent = 'Active Scenario: ' + d.demo_mode;
+
+        drawPendulum(d.angle_rad || 0, d.arbiter_state, d.ai_proposed_torque, d.executed_torque);
+
+        aiHist.push(d.ai_proposed_torque);
+        execHist.push(d.executed_torque);
+        jitHist.push(d.jitter_cur_us);
+        if (aiHist.length > maxPts) { aiHist.shift(); execHist.shift(); jitHist.shift(); }
+
+        drawTrace('torqueCanvas', [
+          { data: aiHist, color: '#f59e0b' },
+          { data: execHist, color: '#38bdf8' }
+        ], -30, 30);
+
+        drawTrace('jitterCanvas', [
+          { data: jitHist, color: '#10b981' }
+        ], 0, 250);
+      } catch (e) {}
+    }
+    setInterval(poll, 50);
+  </script>
+</body>
+</html>
