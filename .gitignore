@@ -1,6 +1,11 @@
+cat << 'EOF' > .gitignore
 bin/
 build/
 __pycache__/
 *.pyc
 *.o
 .vscode/
+EOF
+git init -b main
+git add .
+git status
